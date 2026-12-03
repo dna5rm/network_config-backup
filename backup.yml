@@ -213,15 +213,24 @@
                     | select('defined') | flatten | list | length) > 0
                 else []) }}
 
+    - name: Write the list of archive files this run wrote
+      ansible.builtin.copy:
+        content: '{{ config_backup_files | join("\n") }}{{ "\n" if config_backup_files | length > 0 else "" }}'
+        dest: "{{ config_backup_pathlist }}"
+        mode: '0600'
+      when: config_backup_files | length > 0
+      run_once: true
+      delegate_to: localhost
+
     - name: Stage, commit and push the written files, or keep them local
       ansible.builtin.command:
-        cmd: >-
-          {{ playbook_dir }}/scripts/git_sync.sh --{% for archive_file in config_backup_files %} {{ archive_file | quote }}{% endfor %}
+        cmd: "{{ playbook_dir }}/scripts/git_sync.sh --path-file"
         chdir: "{{ config_backup_workdir }}"
       environment:
         BACKUP_GIT_URL: "{{ config_backup_git_url }}"
         BACKUP_GIT_TOKEN: "{{ lookup('ansible.builtin.env', 'BACKUP_GIT_TOKEN') }}"
         BACKUP_WORKDIR: "{{ config_backup_workdir }}"
+        BACKUP_GIT_PATHLIST: "{{ config_backup_pathlist }}"
       register: config_backup_git_sync
       changed_when: "'committed' in (config_backup_git_sync.stdout | default(''))"
       run_once: true

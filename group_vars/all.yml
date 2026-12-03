@@ -78,3 +78,6 @@ ansible_command_timeout: 120
 config_backup_git_url: "{{ lookup('ansible.builtin.env', 'BACKUP_GIT_URL') | default('', true) }}"
 # Persistent archive working tree; git_sync.sh clones the remote into it.
 config_backup_workdir: "{{ lookup('ansible.builtin.env', 'BACKUP_WORKDIR') | default(playbook_dir ~ '/work', true) }}"
+# Path list handed to git_sync.sh --path-file. It lives outside the archive
+# working tree so it is never staged.
+config_backup_pathlist: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/config-backup-files.txt"

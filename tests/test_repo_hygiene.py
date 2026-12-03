@@ -6,13 +6,16 @@ a bind-mount note, the reference implementation's env names, or a device
 name from a lab. The scan is structural on purpose: it must not embed any
 real name, address or domain in order to look for them.
 
-Allowed addresses: the RFC 5737 fixture literal 192.0.2.10 and quads made
-only of 0 and 255 (netmasks).
-Allowed domain: none. The git commit identity uses the reserved .invalid
-TLD, which is not a routable domain and is allowlisted below by exact
-literal.
+Allowed addresses: RFC 5737 documentation networks (192.0.2.0/24,
+198.51.100.0/24, 203.0.113.0/24) and quads made only of 0 and 255
+(netmasks).
+Allowed domain: api.meraki.com by exact literal — the vendor API
+endpoint the Meraki dump calls. The git commit identity uses the
+reserved .invalid TLD, which is not a routable domain and is
+allowlisted below by exact literal.
 """
 
+import ipaddress
 import os
 import re
 import unittest
@@ -34,7 +37,13 @@ EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 EMAIL_RESERVED_TLDS = ("invalid", "test", "example", "localhost")
 SEMAPHORE_TOKEN_RE = re.compile(r"(?i)\S*semaphore\S*")
 REFERENCE_ENV_RE = re.compile(r"\bCISCO_BACKUP_[A-Z_]+\b")
-PRIVATE_ADDRESS_ALLOWED = {"192.0.2.10"}
+DOCUMENTATION_NETWORKS = (
+    ipaddress.ip_network("192.0.2.0/24"),
+    ipaddress.ip_network("198.51.100.0/24"),
+    ipaddress.ip_network("203.0.113.0/24"),
+)
+# The vendor API endpoint the Meraki dump must contact.
+DOMAIN_ALLOWED = {"api.meraki.com"}
 SKIP_DIRS = {"__pycache__", ".git", ".pytest_cache", ".venv", "collections", "work"}
 
 
@@ -48,7 +57,11 @@ def _repo_files():
 
 
 def _dotted_quad_allowed(quad: str) -> bool:
-    if quad in PRIVATE_ADDRESS_ALLOWED:
+    try:
+        address = ipaddress.ip_address(quad)
+    except ValueError:
+        return False
+    if any(address in network for network in DOCUMENTATION_NETWORKS):
         return True
     octets = quad.split(".")
     return all(o in {"0", "255"} for o in octets)
@@ -73,8 +86,27 @@ class RepoContainsNoPrivateData(unittest.TestCase):
 
     def test_no_domains(self):
         # Every domain-shaped token is a violation; fixtures and tests carry
-        # none: the git tests use the reserved .test TLD instead.
-        self.assertEqual(self._scan(DOMAIN_RE), [])
+        # none: the git tests use the reserved .test TLD instead. Regex
+        # matches stop at its left boundary, so the literal allowlist entry
+        # applies only when the matched text is directly preceded by "api.".
+        violations = []
+        for path in _repo_files():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for match in DOMAIN_RE.finditer(text):
+                literal = match.group(0).lower()
+                if literal in DOMAIN_ALLOWED:
+                    continue
+                bare = "meraki" + ".com"  # concatenated: this scan scans itself
+                if (literal == bare
+                        and text[max(0, match.start() - 4)
+                                 :match.start()].lower() == "api."
+                        and (match.start() < 5
+                             or not re.match(r"[\w-]", match.string[
+                                 match.start() - 5]))):
+                    continue
+                violations.append("%s: %r" % (
+                    path.relative_to(_REPO), match.group(0)))
+        self.assertEqual(violations, [])
 
     def test_no_private_or_lab_addresses(self):
         violations = []

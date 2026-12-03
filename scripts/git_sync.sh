@@ -3,6 +3,12 @@
 # git_sync.sh: stage the archive files one run wrote, commit once, push once.
 #
 # Usage: git_sync.sh -- [relative-path ...]
+#        git_sync.sh --path-file
+#
+# With --path-file the relative paths are read from the file named by
+# BACKUP_GIT_PATHLIST (or BACKUP_GIT_PATHS_FILE when it is unset), one
+# relative path per line, blank and whitespace-only lines ignored. The
+# file list must be non-empty and the file must exist.
 #
 # Environment:
 #   BACKUP_GIT_URL      archive repository URL. Empty: keep the files in the
@@ -19,17 +25,43 @@
 #
 # Behaviour required by the spec:
 #   - URLs carrying userinfo (user or user:pass before the host) are refused.
-#   - Only the files named on the command line are staged.
+#   - Only the files named on the command line, or listed in the
+#     --path-file list file, are staged.
 #   - The commit is made only when the staging area differs.
 #   - No force-push and no unrelated-history merge: when the remote has no
 #     common history with this working tree, the script stops.
 set -euo pipefail
 
-if [ "${1:-}" != "--" ]; then
-  echo "git_sync: expected 'git_sync.sh -- [relative-path ...]'." >&2
-  exit 2
-fi
-shift
+case "${1:-}" in
+  --)
+    shift
+    ;;
+  --path-file)
+    # The list file replaces the per-path arguments so a run over a few
+    # hundred devices never overflows the exec argument limit.
+    shift
+    pathlist="${BACKUP_GIT_PATHLIST:-${BACKUP_GIT_PATHS_FILE:-}}"
+    if [ -z "$pathlist" ]; then
+      echo "git_sync: --path-file needs BACKUP_GIT_PATHLIST naming the list file." >&2
+      exit 2
+    fi
+    if [ ! -f "$pathlist" ]; then
+      echo "git_sync: the path list file '$pathlist' named by BACKUP_GIT_PATHLIST was not written." >&2
+      exit 2
+    fi
+    # Split on newlines only (paths may contain spaces); word splitting
+    # from the list file is disabled, glob expansion with it.
+    IFS=$'\n'
+    set -f
+    set -- $(grep -v '^[[:space:]]*$' -- "$pathlist" || true)
+    set +f
+    unset IFS
+    ;;
+  *)
+    echo "git_sync: expected 'git_sync.sh -- [relative-path ...]' or 'git_sync.sh --path-file' with BACKUP_GIT_PATHLIST naming the path list file." >&2
+    exit 2
+    ;;
+esac
 
 url="${BACKUP_GIT_URL:-}"
 workdir="${BACKUP_WORKDIR:-}"
@@ -202,7 +234,15 @@ if [ "$drop_old" -eq 1 ] && git -C "$workdir" ls-files -- vco-backup | grep -q .
 fi
 
 if [ "$#" -gt 0 ]; then
-  git -C "$workdir" add -- "$@"
+  # One git add per batch of 500 paths so a very large list never
+  # overflows the exec argument limit inside git either.
+  for ((batch_start=1; batch_start<=$#; batch_start+=500)); do
+    batch=()
+    for ((i=batch_start; i<batch_start+500 && i<=$#; i++)); do
+      batch+=("${!i}")
+    done
+    git -C "$workdir" add -- "${batch[@]}"
+  done
   for path in "$@"; do
     if is_archive_directory "$path"; then
       git -C "$workdir" add -A -- "$path"

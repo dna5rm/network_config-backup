@@ -188,6 +188,83 @@ class Spec12_7UserinfoRefused(unittest.TestCase):
         self.assertNotIn("credentials", proc.stderr)
 
 
+class PathFileMode(unittest.TestCase):
+    """The --path-file form: paths come from a file, not the argv."""
+
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        base = Path(self.scratch.name)
+        self.bare = base / "origin.git"
+        self.work = base / "work"
+        self.list_file = base / "pathlist.txt"
+        subprocess.run(["git", "init", "--quiet", "--bare", "--initial-branch=main", str(self.bare)], check=True)
+        self.work.mkdir()
+        (self.work / "site-a").mkdir()
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def _env(self, pathlist=None):
+        env = {"BACKUP_GIT_URL": "file://%s" % self.bare,
+               "BACKUP_WORKDIR": str(self.work),
+               "BACKUP_GIT_PATHLIST": str(self.list_file)}
+        if pathlist is False:
+            env.pop("BACKUP_GIT_PATHLIST")
+        return env
+
+    def _bare_files(self):
+        out = subprocess.run(
+            ["git", "-C", str(self.bare), "ls-tree", "-r", "--name-only", "HEAD"],
+            capture_output=True, text=True)
+        return out.stdout.splitlines()
+
+    def test_list_file_outside_workdir_is_staged(self):
+        for name in ("device-x", "device-y"):
+            (self.work / "site-a" / ("%s.cfg" % name)).write_text("! %s\n" % name, encoding="utf-8")
+        self.list_file.write_text("site-a/device-x.cfg\n\n   \nsite-a/device-y.cfg\n", encoding="utf-8")
+        proc = _run(self._env(), ["--path-file"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("committed", proc.stdout)
+        names = self._bare_files()
+        self.assertIn("site-a/device-x.cfg", names)
+        self.assertIn("site-a/device-y.cfg", names)
+        self.assertNotIn("pathlist.txt", names)
+
+    def test_list_file_missing_file_refused(self):
+        (self.work / "site-a" / "real.cfg").write_text("! real\n", encoding="utf-8")
+        self.list_file.write_text("site-a/real.cfg\nsite-a/missing.cfg\n", encoding="utf-8")
+        proc = _run(self._env(), ["--path-file"])
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("was not written", proc.stderr)
+
+    def test_unset_pathlist_env_refused(self):
+        proc = _run(self._env(pathlist=False), ["--path-file"])
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("BACKUP_GIT_PATHLIST", proc.stderr)
+
+    def test_path_with_a_space_is_staged_as_one_path(self):
+        target = self.work / "site-a" / "device with space.cfg"
+        target.write_text("! spaced\n", encoding="utf-8")
+        self.list_file.write_text("site-a/device with space.cfg\n", encoding="utf-8")
+        proc = _run(self._env(), ["--path-file"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        names = self._bare_files()
+        self.assertIn("site-a/device with space.cfg", names)
+        self.assertEqual(len([n for n in names if n.endswith(".cfg")]), 1)
+
+    def test_large_list_is_staged_in_chunks(self):
+        paths = ["site-a/edge-%04d.cfg" % n for n in range(2000)]
+        for rel in paths:
+            (self.work / rel).write_text("! small\n", encoding="utf-8")
+        self.list_file.write_text("".join(p + "\n" for p in paths), encoding="utf-8")
+        proc = _run(self._env(), ["--path-file"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        out = subprocess.run(
+            ["git", "-C", str(self.bare), "ls-tree", "-r", "--name-only", "HEAD"],
+            capture_output=True, text=True)
+        self.assertEqual(len(out.stdout.splitlines()), 2000)
+
+
 if __name__ == "__main__":
     unittest.main()
 
