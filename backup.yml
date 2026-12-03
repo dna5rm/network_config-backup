@@ -215,7 +215,9 @@
 
     - name: Write the list of archive files this run wrote
       ansible.builtin.copy:
-        content: '{{ config_backup_files | join("\n") }}{{ "\n" if config_backup_files | length > 0 else "" }}'
+        content: |-
+          {% for archive_file in config_backup_files %}{{ archive_file }}
+          {% endfor %}
         dest: "{{ config_backup_pathlist }}"
         mode: '0600'
       when: config_backup_files | length > 0
